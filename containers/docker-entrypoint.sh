@@ -151,6 +151,41 @@ sudo -u pentester certutil -N -d sql:/home/pentester/.pki/nssdb --empty-password
 sudo -u pentester certutil -A -n "Testing Root CA" -t "C,," -i /app/certs/ca.crt -d sql:/home/pentester/.pki/nssdb
 echo "✅ CA added to browser trust store"
 
+# Chromium binds CDP to 127.0.0.1, tool server proxies WS via /cdp/ws
+CDP_INTERNAL_PORT=19222
+CHROMIUM_BIN=$(find /usr/lib/chromium* /usr/bin -name "chromium" -o -name "chromium-browser" -o -name "chrome" 2>/dev/null | head -1)
+[ -z "$CHROMIUM_BIN" ] && CHROMIUM_BIN=$(find /home/pentester/.cache/ms-playwright -name "chrome" -type f 2>/dev/null | head -1)
+
+if [ -n "$CHROMIUM_BIN" ]; then
+  rm -f /tmp/chromium-profile/SingletonLock /tmp/chromium-profile/SingletonCookie /tmp/chromium-profile/SingletonSocket 2>/dev/null || true
+
+  echo "Launching Chromium with CDP on internal port $CDP_INTERNAL_PORT..."
+  sudo -u pentester "$CHROMIUM_BIN" \
+    --headless \
+    --no-sandbox \
+    --disable-dev-shm-usage \
+    --disable-gpu \
+    --remote-debugging-port="$CDP_INTERNAL_PORT" \
+    --proxy-server="http://127.0.0.1:${CAIDO_PORT}" \
+    --ignore-certificate-errors \
+    --user-data-dir=/tmp/chromium-profile \
+    > /tmp/chromium.log 2>&1 &
+  CHROMIUM_PID=$!
+  echo "Started Chromium with PID $CHROMIUM_PID"
+
+  echo "Waiting for Chromium CDP to be ready..."
+  for i in {1..20}; do
+    if curl -s "http://127.0.0.1:${CDP_INTERNAL_PORT}/json/version" | grep -q "webSocketDebuggerUrl"; then
+      echo "Chromium CDP ready on port $CDP_INTERNAL_PORT (attempt $i)"
+      break
+    fi
+    [ $i -eq 20 ] && echo "WARNING: Chromium CDP did not become ready within 20s"
+    sleep 1
+  done
+else
+  echo "WARNING: Chromium binary not found, browser CDP will not be available"
+fi
+
 echo "Starting tool server..."
 cd /app
 export PYTHONPATH=/app
@@ -163,7 +198,10 @@ sudo -E -u pentester \
   --token="$TOOL_SERVER_TOKEN" \
   --host=0.0.0.0 \
   --port="$TOOL_SERVER_PORT" \
-  --timeout="$TOOL_SERVER_TIMEOUT" > "$TOOL_SERVER_LOG" 2>&1 &
+  --timeout="$TOOL_SERVER_TIMEOUT" \
+  --cdp-upstream="http://127.0.0.1:$CDP_INTERNAL_PORT" > "$TOOL_SERVER_LOG" 2>&1 &
+
+TOOL_SERVER_PID=$!
 
 for i in {1..10}; do
   if curl -s "http://127.0.0.1:$TOOL_SERVER_PORT/health" | grep -q '"status":"healthy"'; then

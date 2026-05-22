@@ -47,7 +47,17 @@ from strix.telemetry import posthog  # noqa: E402
 from strix.telemetry.tracer import get_global_tracer  # noqa: E402
 
 
-logging.getLogger().setLevel(logging.ERROR)
+def configure_logging() -> None:
+    log_dir = Path("strix_runs")
+    log_dir.mkdir(exist_ok=True)
+
+    file_handler = logging.FileHandler(log_dir / "strix.log")
+    file_handler.setLevel(logging.INFO)
+    file_handler.setFormatter(logging.Formatter("%(asctime)s %(name)s %(levelname)s %(message)s"))
+
+    root = logging.getLogger()
+    root.setLevel(logging.INFO)
+    root.handlers = [file_handler]
 
 
 def validate_environment() -> None:  # noqa: PLR0912, PLR0915
@@ -547,6 +557,8 @@ def persist_config() -> None:
 def main() -> None:  # noqa: PLR0912, PLR0915
     if sys.platform == "win32":
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+
+    configure_logging()
 
     args = parse_arguments()
 

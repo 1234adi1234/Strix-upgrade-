@@ -22,19 +22,21 @@ class BrowserRenderer(BaseToolRenderer):
     css_classes: ClassVar[list[str]] = ["tool-call", "browser-tool"]
 
     SIMPLE_ACTIONS: ClassVar[dict[str, str]] = {
-        "back": "going back in browser history",
-        "forward": "going forward in browser history",
-        "scroll_down": "scrolling down",
-        "scroll_up": "scrolling up",
-        "refresh": "refreshing browser tab",
+        "launch": "launching browser",
+        "go_back": "going back in browser history",
+        "close_browser": "closing browser",
         "close_tab": "closing browser tab",
-        "switch_tab": "switching browser tab",
-        "list_tabs": "listing browser tabs",
-        "view_source": "viewing page source",
-        "get_console_logs": "getting console logs",
         "screenshot": "taking screenshot of browser tab",
+        "dropdown_options": "getting dropdown options",
+        "extract": "extracting content from page",
         "wait": "waiting...",
-        "close": "closing browser",
+    }
+    PARAM_ACTIONS: ClassVar[dict[str, str]] = {
+        "click": "clicking",
+        "find_text": "finding text ",
+        "send_keys": "pressing key ",
+        "search_page": "searching page for ",
+        "find_elements": "finding elements matching ",
     }
 
     @classmethod
@@ -50,13 +52,11 @@ class BrowserRenderer(BaseToolRenderer):
     def _highlight_js(cls, code: str) -> Text:
         lexer = get_lexer_by_name("javascript")
         text = Text()
-
         for token_type, token_value in lexer.get_tokens(code):
             if not token_value:
                 continue
             color = cls._get_token_color(token_type)
             text.append(token_value, style=color)
-
         return text
 
     @classmethod
@@ -71,7 +71,13 @@ class BrowserRenderer(BaseToolRenderer):
         return Static(content, classes=css_classes)
 
     @classmethod
-    def _build_url_action(cls, text: Text, label: str, url: str | None, suffix: str = "") -> None:
+    def _build_url_action(
+        cls,
+        text: Text,
+        label: str,
+        url: str | None,
+        suffix: str = "",
+    ) -> None:
         text.append(label, style="#06b6d4")
         if url:
             text.append(url, style="#06b6d4")
@@ -79,58 +85,133 @@ class BrowserRenderer(BaseToolRenderer):
                 text.append(suffix, style="#06b6d4")
 
     @classmethod
-    def _build_content(cls, action: str, args: dict[str, Any]) -> Text:
+    def _base_text(cls) -> Text:
         text = Text()
         text.append("🌐 ")
+        return text
 
-        if action in cls.SIMPLE_ACTIONS:
-            text.append(cls.SIMPLE_ACTIONS[action], style="#06b6d4")
-            return text
+    @classmethod
+    def _build_simple_action(cls, action: str, args: dict[str, Any]) -> Text:
+        text = cls._base_text()
+        text.append(cls.SIMPLE_ACTIONS[action], style="#06b6d4")
+        if action == "wait" and args.get("seconds") is not None:
+            text.append(f" {args['seconds']}s", style="#06b6d4")
+        return text
 
-        url = args.get("url")
+    @classmethod
+    def _build_run(cls, args: dict[str, Any]) -> Text:
+        text = cls._base_text()
+        text.append("running browser task", style="#06b6d4")
+        task = args.get("task")
+        if task:
+            text.append("\n")
+            text.append(str(task), style="#06b6d4")
+        return text
 
-        url_actions = {
-            "launch": ("launching ", " on browser" if url else "browser"),
-            "goto": ("navigating to ", ""),
-            "new_tab": ("opening tab ", ""),
-        }
-        if action in url_actions:
-            label, suffix = url_actions[action]
-            if action == "launch" and not url:
-                text.append("launching browser", style="#06b6d4")
+    @classmethod
+    def _build_navigate(cls, args: dict[str, Any]) -> Text:
+        text = cls._base_text()
+        suffix = " in new tab" if args.get("new_tab") else ""
+        cls._build_url_action(text, "navigating to ", args.get("url"), suffix)
+        return text
+
+    @classmethod
+    def _build_param_action(cls, action: str, args: dict[str, Any]) -> Text:
+        text = cls._base_text()
+        text.append(cls.PARAM_ACTIONS[action], style="#06b6d4")
+
+        value_key = {
+            "click": "index",
+            "find_text": "text",
+            "send_keys": "keys",
+            "search_page": "pattern",
+            "find_elements": "selector",
+        }[action]
+        value = args.get(value_key)
+        if value is not None:
+            if action == "click":
+                text.append(f" element #{value}", style="#06b6d4")
             else:
-                cls._build_url_action(text, label, url, suffix)
-            return text
-
-        click_actions = {
-            "click": "clicking",
-            "double_click": "double clicking",
-            "hover": "hovering",
-        }
-        if action in click_actions:
-            text.append(click_actions[action], style="#06b6d4")
-            return text
-
-        handlers: dict[str, tuple[str, str | None]] = {
-            "type": ("typing ", args.get("text")),
-            "press_key": ("pressing key ", args.get("key")),
-            "save_pdf": ("saving PDF to ", args.get("file_path")),
-        }
-        if action in handlers:
-            label, value = handlers[action]
-            text.append(label, style="#06b6d4")
-            if value:
                 text.append(str(value), style="#06b6d4")
-            return text
+        return text
 
-        if action == "execute_js":
-            text.append("executing javascript", style="#06b6d4")
-            js_code = args.get("js_code")
-            if js_code:
-                text.append("\n")
-                text.append_text(cls._highlight_js(js_code))
-            return text
+    @classmethod
+    def _build_input(cls, args: dict[str, Any]) -> Text:
+        text = cls._base_text()
+        text.append("typing ", style="#06b6d4")
+        if args.get("text"):
+            text.append(str(args["text"]), style="#06b6d4")
+        index = args.get("index")
+        if index is not None:
+            text.append(f" into element #{index}", style="#06b6d4")
+        if args.get("clear"):
+            text.append(" with clear enabled", style="#06b6d4")
+        return text
 
+    @classmethod
+    def _build_scroll(cls, args: dict[str, Any]) -> Text:
+        text = cls._base_text()
+        direction = "down" if args.get("down", True) else "up"
+        text.append(f"scrolling {direction}", style="#06b6d4")
+        if args.get("pages") is not None:
+            text.append(f" {args['pages']} page(s)", style="#06b6d4")
+        if args.get("index") is not None:
+            text.append(f" on element #{args['index']}", style="#06b6d4")
+        return text
+
+    @classmethod
+    def _build_select_dropdown(cls, args: dict[str, Any]) -> Text:
+        text = cls._base_text()
+        text.append("selecting dropdown option ", style="#06b6d4")
+        if args.get("text"):
+            text.append(str(args["text"]), style="#06b6d4")
+        if args.get("index") is not None:
+            text.append(f" on element #{args['index']}", style="#06b6d4")
+        return text
+
+    @classmethod
+    def _build_evaluate(cls, args: dict[str, Any]) -> Text:
+        text = cls._base_text()
+        text.append("executing javascript", style="#06b6d4")
+        js_code = args.get("code")
+        if js_code:
+            text.append("\n")
+            text.append_text(cls._highlight_js(str(js_code)))
+        return text
+
+    @classmethod
+    def _build_switch(cls, args: dict[str, Any]) -> Text:
+        text = cls._base_text()
+        text.append("switching browser tab", style="#06b6d4")
+        if args.get("tab_id"):
+            text.append(" to ", style="#06b6d4")
+            text.append(str(args["tab_id"]), style="#06b6d4")
+        return text
+
+    @classmethod
+    def _build_fallback(cls, action: str) -> Text:
+        text = cls._base_text()
         if action:
             text.append(action, style="#06b6d4")
         return text
+
+    @classmethod
+    def _build_content(cls, action: str, args: dict[str, Any]) -> Text:
+        builders = {
+            "run": cls._build_run,
+            "navigate": cls._build_navigate,
+            "input": cls._build_input,
+            "scroll": cls._build_scroll,
+            "select_dropdown": cls._build_select_dropdown,
+            "evaluate": cls._build_evaluate,
+            "switch": cls._build_switch,
+        }
+
+        if action in cls.SIMPLE_ACTIONS:
+            return cls._build_simple_action(action, args)
+        if action in cls.PARAM_ACTIONS:
+            return cls._build_param_action(action, args)
+        if action in builders:
+            return builders[action](args)
+
+        return cls._build_fallback(action)

@@ -305,8 +305,11 @@ class DockerRuntime(AbstractRuntime):
             raise RuntimeError("Docker container ID is unexpectedly None")
 
         token = existing_token or self._tool_server_token
-        if self._tool_server_port is None or self._caido_port is None or token is None:
+        if self._tool_server_port is None or token is None:
             raise RuntimeError("Tool server not initialized")
+
+        if self._caido_port is None:
+            raise RuntimeError("Caido port not initialized")
 
         host = self._resolve_docker_host()
         api_url = f"http://{host}:{self._tool_server_port}"
