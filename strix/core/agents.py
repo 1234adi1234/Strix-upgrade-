@@ -8,19 +8,20 @@ import logging
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, cast
+from agents.memory import is_openai_responses_compaction_aware_session
 
 from strix.core.sessions import session_write_lock
 
 
 if TYPE_CHECKING:
     from agents.items import TResponseInputItem
-    from agents.memory import Session
+    from agents.memory import OpenAIResponsesCompactionArgs, Session
 
 
 logger = logging.getLogger(__name__)
 
 Status = Literal["running", "waiting", "completed", "stopped", "crashed", "failed"]
+_FORCED_COMPACTION_ARGS: OpenAIResponsesCompactionArgs = {"force": True}
 
 
 @dataclass(slots=True)
@@ -152,6 +153,31 @@ class AgentCoordinator:
             self.runtimes.setdefault(target_agent_id, AgentRuntime()).wake.set()
         if stream is not None and interrupt:
             stream.cancel(mode="immediate")
+        await self._maybe_snapshot()
+        return True
+
+    async def compact_agent_session(self, target_agent_id: str) -> bool:
+        """Force the SDK session compaction pipeline for one attached agent."""
+        async with self._lock:
+            if target_agent_id not in self.statuses:
+                logger.debug("agent.compact dropped unknown target=%s", target_agent_id)
+                return False
+            session = self.runtimes.setdefault(target_agent_id, AgentRuntime()).session
+
+        if not is_openai_responses_compaction_aware_session(session):
+            logger.warning(
+                "agent.compact dropped target=%s because its SDK session does not "
+                "support compaction",
+                target_agent_id,
+            )
+            return False
+
+        try:
+            await session.run_compaction(_FORCED_COMPACTION_ARGS)
+        except Exception:
+            logger.exception("agent.compact failed target=%s", target_agent_id)
+            return False
+
         await self._maybe_snapshot()
         return True
 
