@@ -8,6 +8,8 @@ import logging
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal, cast
+
 from agents.memory import is_openai_responses_compaction_aware_session
 
 from strix.core.sessions import session_write_lock
@@ -21,6 +23,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 Status = Literal["running", "waiting", "completed", "stopped", "crashed", "failed"]
+CompactionResult = Literal["success", "unavailable", "failed"]
+COMPACTION_SUCCESS: CompactionResult = "success"
+COMPACTION_UNAVAILABLE: CompactionResult = "unavailable"
+COMPACTION_FAILED: CompactionResult = "failed"
 _FORCED_COMPACTION_ARGS: OpenAIResponsesCompactionArgs = {"force": True}
 
 
@@ -156,13 +162,20 @@ class AgentCoordinator:
         await self._maybe_snapshot()
         return True
 
-    async def compact_agent_session(self, target_agent_id: str) -> bool:
+    async def compact_agent_session(self, target_agent_id: str) -> CompactionResult:
         """Force the SDK session compaction pipeline for one attached agent."""
         async with self._lock:
             if target_agent_id not in self.statuses:
                 logger.debug("agent.compact dropped unknown target=%s", target_agent_id)
-                return False
+                return COMPACTION_UNAVAILABLE
             session = self.runtimes.setdefault(target_agent_id, AgentRuntime()).session
+
+        if session is None:
+            logger.warning(
+                "agent.compact dropped target=%s because its SDK session is not attached",
+                target_agent_id,
+            )
+            return COMPACTION_UNAVAILABLE
 
         if not is_openai_responses_compaction_aware_session(session):
             logger.warning(
@@ -170,16 +183,16 @@ class AgentCoordinator:
                 "support compaction",
                 target_agent_id,
             )
-            return False
+            return COMPACTION_UNAVAILABLE
 
         try:
             await session.run_compaction(_FORCED_COMPACTION_ARGS)
         except Exception:
             logger.exception("agent.compact failed target=%s", target_agent_id)
-            return False
+            return COMPACTION_FAILED
 
         await self._maybe_snapshot()
-        return True
+        return COMPACTION_SUCCESS
 
     async def wait_for_message(self, agent_id: str) -> None:
         while True:
