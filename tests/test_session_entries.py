@@ -6,11 +6,16 @@ from typing import TYPE_CHECKING, Any
 
 from agents.sandbox.entries import LocalDir
 
-from strix.runtime.session_manager import build_session_entries
+from strix.runtime.session_manager import build_sandbox_environment, build_session_entries
 
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+EXPECTED_CAIDO_URL = "http://127.0.0.1:48080"
+EXPECTED_CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt"
+EXPECTED_NO_PROXY = "localhost,127.0.0.1"
 
 
 def _source(subdir: str, path: str, *, mount: bool = False) -> dict[str, Any]:
@@ -85,3 +90,18 @@ def test_symlink_tree_is_staged(tmp_path: Path) -> None:
     assert entry.src == staged_dirs[0]
     assert not (staged_dirs[0] / "link.txt").is_symlink()
     assert (staged_dirs[0] / "link.txt").read_text() == "content"
+
+
+def test_sandbox_environment_exports_proxy_and_ca_aliases() -> None:
+    env = build_sandbox_environment()
+
+    assert env["http_proxy"] == EXPECTED_CAIDO_URL
+    assert env["https_proxy"] == EXPECTED_CAIDO_URL
+    assert env["HTTP_PROXY"] == EXPECTED_CAIDO_URL
+    assert env["HTTPS_PROXY"] == EXPECTED_CAIDO_URL
+    assert env["ALL_PROXY"] == EXPECTED_CAIDO_URL
+    assert env["all_proxy"] == EXPECTED_CAIDO_URL
+    assert env["NO_PROXY"] == EXPECTED_NO_PROXY
+    assert env["no_proxy"] == EXPECTED_NO_PROXY
+    assert env["REQUESTS_CA_BUNDLE"] == EXPECTED_CA_BUNDLE
+    assert env["SSL_CERT_FILE"] == EXPECTED_CA_BUNDLE
