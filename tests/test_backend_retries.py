@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import shutil
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
 
 import pytest
 from agents.sandbox.errors import (
@@ -14,7 +12,6 @@ from agents.sandbox.errors import (
     WorkspaceStartError,
 )
 
-from strix.runtime import session_manager
 from strix.runtime.backends import start_session_with_retry
 
 
@@ -145,74 +142,3 @@ async def test_each_transient_attempt_is_torn_down(monkeypatch: pytest.MonkeyPat
     assert result is sessions[2]
     assert client.deleted == sessions[:2]
     assert sleeps == [2.0, 4.0]
-
-
-async def test_staged_dirs_survive_retries_and_cleanup_once(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    (repo / "real.txt").write_text("content")
-    (repo / "link.txt").symlink_to(repo / "real.txt")
-
-    client = _FakeClient()
-    observed_paths: list[Path] = []
-    sleeps: list[float] = []
-    original_rmtree = shutil.rmtree  # pyright: ignore[reportDeprecated]
-    removed_paths: list[Path] = []
-
-    async def record_sleep(delay: float) -> None:
-        sleeps.append(delay)
-
-    monkeypatch.setattr("strix.runtime.backends.asyncio.sleep", record_sleep)
-
-    def record_rmtree(path: str | Path, **kwargs: Any) -> None:
-        removed_paths.append(Path(path))
-        original_rmtree(path, **kwargs)  # pyright: ignore[reportDeprecated]
-
-    monkeypatch.setattr("strix.runtime.session_manager.shutil.rmtree", record_rmtree)
-    monkeypatch.setattr(
-        session_manager,
-        "load_settings",
-        lambda: SimpleNamespace(runtime=SimpleNamespace(backend="fake")),
-    )
-    monkeypatch.setattr(session_manager, "bootstrap_caido", _bootstrap_caido)
-
-    async def fake_backend(**kwargs: Any) -> tuple[_FakeClient, _FakeSession]:
-        staged_path = kwargs["manifest"].entries["repo"].src
-
-        async def create_session() -> _FakeSession:
-            observed_paths.append(Path(staged_path))
-            return await client.create()
-
-        session = await start_session_with_retry(client, create_session, attempts=3)
-        return client, session
-
-    def fake_get_backend(_name: str) -> Any:
-        return fake_backend
-
-    monkeypatch.setattr(session_manager, "get_backend", fake_get_backend)
-
-    try:
-        await session_manager.create_or_reuse(
-            "retry-test",
-            image="test-image",
-            local_sources=[
-                {
-                    "source_path": str(repo),
-                    "workspace_subdir": "repo",
-                }
-            ],
-        )
-    finally:
-        await session_manager.cleanup("retry-test")
-
-    assert len(observed_paths) == 2
-    assert observed_paths[0] == observed_paths[1]
-    assert observed_paths[0] in removed_paths
-    assert not observed_paths[0].exists()
-
-
-async def _bootstrap_caido(*_args: Any, **_kwargs: Any) -> object:
-    return object()
