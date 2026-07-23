@@ -3,22 +3,32 @@
 from __future__ import annotations
 
 import os
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from agents import set_default_openai_api, set_default_openai_key, set_tracing_disabled
+from agents import (
+    set_default_openai_api,
+    set_default_openai_key,
+    set_tracing_disabled,
+)
+from agents.model_settings import ModelSettings
 from agents.models.multi_provider import MultiProvider
+from agents.models.openai_responses import OpenAIResponsesModel
 from agents.retry import (
     ModelRetryBackoffSettings,
     ModelRetrySettings,
     RetryPolicyContext,
     retry_policies,
 )
+from openai.types.shared import Reasoning
+
+from strix.auth import codex
 
 
 if TYPE_CHECKING:
-    from agents.models.interface import ModelProvider
+    from agents.models.interface import Model, ModelProvider
+    from openai import AsyncOpenAI
 
-    from strix.config.settings import Settings
+    from strix.config.settings import ReasoningEffort, Settings
 
 
 def request_timeout_extra_args(timeout_s: float | None) -> dict[str, float] | None:
@@ -34,6 +44,65 @@ def _retry_statusless_provider_errors(context: RetryPolicyContext) -> bool:
     if normalized.is_abort:
         return False
     return normalized.status_code is None
+
+
+class _CodexResponsesModel(OpenAIResponsesModel):
+    """A responses model wired for the ChatGPT subscription backend.
+
+    It owns everything that backend requires so the rest of Strix doesn't need
+    to special-case subscription runs:
+
+    - It always calls the API streamed (the backend rejects non-streamed
+      requests). The natively-streamed run path (``Runner.run_streamed``) is
+      forwarded unchanged; the non-streaming ``get_response`` path (warm-up,
+      dedupe) issues a streamed request and aggregates the events back into a
+      single ``Response``.
+    - It forces ``store=false`` + encrypted reasoning (the backend is stateless)
+      and applies the configured reasoning effort, so callers can pass ordinary
+      ``ModelSettings``.
+    """
+
+    def __init__(
+        self,
+        model: str,
+        openai_client: AsyncOpenAI,
+        *,
+        reasoning_effort: ReasoningEffort | None = None,
+    ) -> None:
+        super().__init__(model, openai_client)
+        self._reasoning_effort = reasoning_effort
+
+    def _codex_settings(self, model_settings: ModelSettings) -> ModelSettings:
+        overrides = ModelSettings(store=False, response_include=["reasoning.encrypted_content"])
+        effort = self._reasoning_effort
+        if effort and effort != "none":
+            # The ChatGPT backend rejects "minimal" and only some models take
+            # "xhigh"; clamp to what it accepts.
+            if effort == "minimal":
+                effort = "low"
+            elif effort == "xhigh":
+                effort = "high"
+            overrides = overrides.resolve(ModelSettings(reasoning=Reasoning(effort=effort)))
+        return model_settings.resolve(overrides)
+
+    async def _fetch_response(self, *args: Any, stream: bool = False, **kwargs: Any) -> Any:
+        # model_settings is positional arg 2 for both get_response and
+        # stream_response; force the backend's requirements onto it.
+        if len(args) >= 3:
+            args = (*args[:2], self._codex_settings(args[2]), *args[3:])
+        # Always call the backend streamed (it rejects non-streamed requests).
+        events = await super()._fetch_response(*args, stream=True, **kwargs)  # type: ignore[call-overload]
+        if stream:
+            return events
+        # Non-streaming caller: aggregate the SSE events into a single Response.
+        final_response = None
+        async for event in events:  # iterate to exhaustion so the stream cleans up
+            if getattr(event, "type", None) == "response.completed":
+                final_response = event.response
+        if final_response is None:
+            msg = "ChatGPT backend stream ended without a completed response"
+            raise RuntimeError(msg)
+        return final_response
 
 
 class StrixProvider(MultiProvider):
@@ -58,6 +127,20 @@ class StrixProvider(MultiProvider):
         if prefix == "ollama" and stripped_model_name:
             return self._get_fallback_provider("litellm"), f"ollama_chat/{stripped_model_name}"
         return self._get_fallback_provider("litellm"), original_model_name
+
+    def get_model(self, model_name: str | None) -> Model:
+        # STRIX_LLM=openai/subscription is self-contained: a model backed by the
+        # OAuth client that talks to the ChatGPT subscription. Everything else
+        # goes through the normal (LiteLLM/OpenAI) resolution unchanged.
+        if codex.is_subscription(model_name):
+            from strix.config.loader import load_settings
+
+            return _CodexResponsesModel(
+                codex.resolve_subscription_model(),
+                codex.get_subscription_client(),
+                reasoning_effort=load_settings().llm.reasoning_effort,
+            )
+        return super().get_model(model_name)
 
 
 DEFAULT_MODEL_RETRY = ModelRetrySettings(
@@ -117,6 +200,11 @@ def configure_sdk_model_defaults(settings: Settings) -> None:
     """Apply Strix config to SDK-native defaults."""
     llm = settings.llm
     set_tracing_disabled(True)
+    if codex.is_subscription(llm.model):
+        # Subscription runs are self-contained: StrixProvider builds the OAuth
+        # client and the model enforces the backend's requirements, so there are
+        # no LiteLLM/API-key globals to configure here.
+        return
     _configure_litellm_compatibility()
     _configure_openrouter_attribution(llm.model)
     if llm.api_key:
@@ -211,6 +299,10 @@ def _configure_litellm_default(name: str, value: str) -> None:
 
 def uses_chat_completions_tool_schema(model_name: str, settings: Settings) -> bool:
     """Return whether the resolved SDK route can only receive JSON function tools."""
+    # The ChatGPT subscription speaks the Responses API, so it takes the native
+    # reasoning-model tool schema regardless of the model name's shape.
+    if codex.is_subscription(model_name):
+        return False
     model = model_name.strip().lower()
     if "/" in model and not model.startswith("openai/"):
         return True
