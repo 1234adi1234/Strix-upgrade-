@@ -360,6 +360,34 @@ async def warm_up_llm(show_model_warning: bool = True) -> None:
         )
         logger.info("LLM warm-up succeeded for model %s", (llm.model or "").strip())
 
+        if settings.verification.enabled and settings.verification.model:
+            verification_model = settings.verification.model.strip()
+            raw_model = verification_model
+            verifier = StrixProvider().get_model(verification_model)
+            verifier_settings = ModelSettings()
+            if settings.verification.api_key and settings.verification.api_key.strip():
+                # Match the runtime path: send the verification key per call so a
+                # separate-provider verifier authenticates during warm-up too.
+                verifier_settings = ModelSettings(
+                    extra_args={"api_key": settings.verification.api_key.strip()}
+                )
+            await asyncio.wait_for(
+                verifier.get_response(
+                    system_instructions="You are a helpful assistant.",
+                    input="Reply with just 'OK'.",
+                    model_settings=verifier_settings,
+                    tools=[],
+                    output_schema=None,
+                    handoffs=[],
+                    tracing=ModelTracing.DISABLED,
+                    previous_response_id=None,
+                    conversation_id=None,
+                    prompt=None,
+                ),
+                timeout=llm.timeout,
+            )
+            logger.info("LLM warm-up succeeded for verification model %s", verification_model)
+
     except Exception as e:
         logger.exception("LLM warm-up failed")
         error_text = Text()
