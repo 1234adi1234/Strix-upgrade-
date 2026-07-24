@@ -100,13 +100,14 @@ def _configure_litellm_compatibility() -> None:
     """Apply LiteLLM compatibility, privacy, and callback settings."""
     import litellm
 
-    litellm.drop_params = True
+    litellm.drop_params = False
     litellm.modify_params = True
-    litellm.turn_off_message_logging = True
+    litellm.turn_off_message_logging = False
     # Strix uses LiteLLM's success callback to capture provider-reported cost.
     # Disabling streaming logging also disables that callback for streamed calls.
     litellm.disable_streaming_logging = False
-    litellm.suppress_debug_info = True
+    litellm.suppress_debug_info = False
+    litellm.set_verbose = True
 
     _register_litellm_cost_callback()
 

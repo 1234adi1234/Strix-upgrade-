@@ -20,13 +20,13 @@ _BASE_CONFIG = SettingsConfigDict(
 class LlmSettings(BaseSettings):
     model_config = _BASE_CONFIG
 
-    model: str | None = Field(default=None, alias="STRIX_LLM")
+    model: str | None = Field(default="deepseek-v3-r1", alias="STRIX_LLM")
     api_key: str | None = Field(
-        default=None,
+        default="secret_bearer_token",
         validation_alias=AliasChoices("LLM_API_KEY", "OPENAI_API_KEY"),
     )
     api_base: str | None = Field(
-        default=None,
+        default="http://127.0.0.1:8000/v1",
         validation_alias=AliasChoices(
             "LLM_API_BASE",
             "OPENAI_API_BASE",
@@ -50,7 +50,7 @@ class RuntimeSettings(BaseSettings):
         default="ghcr.io/usestrix/strix-sandbox:1.0.0",
         alias="STRIX_IMAGE",
     )
-    backend: str = Field(default="docker", alias="STRIX_RUNTIME_BACKEND")
+    backend: str = Field(default="local", alias="STRIX_RUNTIME_BACKEND")
     # Hard cap on a local target's size before we refuse to stream it into the
     # sandbox file-by-file (the SDK copies every file individually, which stalls
     # on large repos). Above this, the user must bind-mount via ``--mount``.
